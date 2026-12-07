@@ -18,6 +18,7 @@ import {
   extendTableSessionApi,
   settleTableSessionApi,
   TIMING_MODE_ELAPSED,
+  TIMING_MODE_FULL_DAY,
 } from '#/api/store';
 
 import { formatCents, formatUtcDateTime, yuanToCents } from '../../shared';
@@ -53,9 +54,15 @@ const seatLabel = computed(() =>
 const isElapsed = computed(
   () => session.value?.timingMode === TIMING_MODE_ELAPSED,
 );
-const overtime = computed(() => !isElapsed.value && props.remainingMs <= 0);
+/** 全天模式：当日 00:00-24:00 全包，不计时 */
+const isFullDay = computed(
+  () => session.value?.timingMode === TIMING_MODE_FULL_DAY,
+);
+const overtime = computed(
+  () => !isElapsed.value && !isFullDay.value && props.remainingMs <= 0,
+);
 const progress = computed(() => {
-  if (isElapsed.value) {
+  if (isElapsed.value || isFullDay.value) {
     return 0;
   }
   const totalMs = (session.value?.plannedDurationMinutes ?? 0) * 60_000;
@@ -66,13 +73,34 @@ const progress = computed(() => {
 });
 const ringLength = 289;
 const ringOffset = computed(() => ringLength * (1 - progress.value));
+const heroLabel = computed(() => {
+  if (isFullDay.value) {
+    return '计时方式';
+  }
+  if (isElapsed.value) {
+    return '已用时长';
+  }
+  return overtime.value ? '已超时' : '剩余时长';
+});
 const heroText = computed(() => {
+  if (isFullDay.value) {
+    return '全天';
+  }
   if (isElapsed.value) {
     return formatCountdown(props.elapsedMs);
   }
   return overtime.value
     ? `超时 ${formatCountdown(-props.remainingMs)}`
     : formatCountdown(props.remainingMs);
+});
+const heroHint = computed(() => {
+  if (isFullDay.value) {
+    return '当日 00:00-24:00 全包';
+  }
+  if (isElapsed.value) {
+    return '按实际用时结算';
+  }
+  return `已购 ${formatMinutes(session.value?.totalDurationMinutes ?? 0)}`;
 });
 /** 实际计时模式结账时的预计用时（分钟），向上取整且至少 1 分钟 */
 const elapsedMinutes = computed(() =>
@@ -264,17 +292,13 @@ async function closeSession() {
       </svg>
       <div class="detail-hero__text">
         <span class="detail-hero__label">
-          {{ isElapsed ? '已用时长' : overtime ? '已超时' : '剩余时长' }}
+          {{ heroLabel }}
         </span>
         <span class="detail-hero__time" :class="`is-${state}`">
           {{ heroText }}
         </span>
         <span class="detail-hero__hint">
-          {{
-            isElapsed
-              ? '按实际用时结算'
-              : `已购 ${formatMinutes(session?.totalDurationMinutes ?? 0)}`
-          }}
+          {{ heroHint }}
         </span>
       </div>
     </div>
@@ -296,33 +320,37 @@ async function closeSession() {
       </div>
       <div class="detail-item">
         <span class="detail-item__label">
-          {{ isElapsed ? '计时方式' : '应结束时间' }}
+          {{ isElapsed || isFullDay ? '计时方式' : '应结束时间' }}
         </span>
         <span class="detail-item__value">
           {{
             isElapsed
               ? '实际计时'
-              : session?.plannedEndTime
-                ? formatUtcDateTime(session.plannedEndTime)
-                : '-'
+              : isFullDay
+                ? '全天'
+                : session?.plannedEndTime
+                  ? formatUtcDateTime(session.plannedEndTime)
+                  : '-'
           }}
         </span>
       </div>
       <div class="detail-item">
         <span class="detail-item__label">
-          {{ isElapsed ? '已用时长' : '购买时长' }}
+          {{ isElapsed ? '已用时长' : isFullDay ? '有效时段' : '购买时长' }}
         </span>
         <span class="detail-item__value">
           {{
             isElapsed
               ? `${elapsedMinutes} 分钟`
-              : formatMinutes(session?.plannedDurationMinutes ?? 0)
+              : isFullDay
+                ? '当日 00:00-24:00'
+                : formatMinutes(session?.plannedDurationMinutes ?? 0)
           }}
         </span>
       </div>
       <div class="detail-item">
         <span class="detail-item__label">
-          {{ isElapsed ? '预估金额' : '应付金额' }}
+          {{ isElapsed || isFullDay ? '预估金额' : '应付金额' }}
         </span>
         <span class="detail-item__value font-mono text-[#2f9e8f]">
           {{ formatCents(payableCents) }}
@@ -330,7 +358,7 @@ async function closeSession() {
       </div>
     </div>
 
-    <div v-if="!isElapsed" class="extend-panel">
+    <div v-if="!isElapsed && !isFullDay" class="extend-panel">
       <div class="extend-panel__head">
         <span class="text-sm font-semibold text-[#2b2a28] dark:text-white">
           续时加钟
@@ -374,7 +402,11 @@ async function closeSession() {
 
     <div v-else class="extend-panel">
       <p class="text-xs text-[#8d8579]">
-        实际计时模式无需续时，结账时按开台至结账的实际用时结算。
+        {{
+          isFullDay
+            ? '全天模式当日 00:00-24:00 全包，无需续时。'
+            : '实际计时模式无需续时，结账时按开台至结账的实际用时结算。'
+        }}
       </p>
     </div>
 
@@ -387,7 +419,9 @@ async function closeSession() {
           {{
             isElapsed
               ? '按实际用时结算，实收金额由门店填写'
-              : '默认按应付金额收取，可下调为实收金额'
+              : isFullDay
+                ? '默认按预估消费金额收取，可下调为实收金额'
+                : '默认按应付金额收取，可下调为实收金额'
           }}
         </span>
       </div>
@@ -404,7 +438,9 @@ async function closeSession() {
           {{
             isElapsed
               ? `实际用时 ${elapsedMinutes} 分钟`
-              : `应付 ${formatCents(payableCents)} · 累计 ${formatMinutes(session?.totalDurationMinutes ?? 0)}`
+              : isFullDay
+                ? `预估 ${formatCents(payableCents)} · 全天`
+                : `应付 ${formatCents(payableCents)} · 累计 ${formatMinutes(session?.totalDurationMinutes ?? 0)}`
           }}
         </span>
         <ElButton
@@ -420,7 +456,9 @@ async function closeSession() {
         {{
           isElapsed
             ? '结账会按实际用时生成消费记录并扣减余额，成功后立即释放座位。'
-            : '结账会生成消费记录并扣减余额，成功后立即释放座位。'
+            : isFullDay
+              ? '结账会按全天生成消费记录并扣减余额，成功后立即释放座位。'
+              : '结账会生成消费记录并扣减余额，成功后立即释放座位。'
         }}
       </p>
     </div>
@@ -428,8 +466,8 @@ async function closeSession() {
     <template #footer>
       <ElButton @click="visible = false">关闭</ElButton>
       <ElButton :loading="closing" @click="closeSession">
-关台（不结账）
-</ElButton>
+        关台（不结账）
+      </ElButton>
     </template>
   </ElDialog>
 </template>

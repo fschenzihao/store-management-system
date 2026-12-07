@@ -29,6 +29,7 @@ import {
   getCustomerAccountApi,
   openTableSessionApi,
   TIMING_MODE_ELAPSED,
+  TIMING_MODE_FULL_DAY,
   TIMING_MODE_PURCHASED,
 } from '#/api/store';
 
@@ -64,9 +65,14 @@ const form = reactive<OpenForm>({
   durationMinutes: 60,
 });
 
-/** 计时方式：1=按购买时长倒计时、2=实际计时 */
+/** 计时方式：1=按购买时长倒计时、2=实际计时、3=全天 */
 const timingMode = ref<TableSessionTimingMode>(TIMING_MODE_PURCHASED);
 const isElapsedMode = computed(() => timingMode.value === TIMING_MODE_ELAPSED);
+const isFullDayMode = computed(() => timingMode.value === TIMING_MODE_FULL_DAY);
+/** 仅购买时长模式需要填写购买时长 */
+const isPurchasedMode = computed(
+  () => timingMode.value === TIMING_MODE_PURCHASED,
+);
 
 const seatLabel = computed(() =>
   table.value ? getSeatLayout(table.value.seatNo).label : '',
@@ -96,8 +102,8 @@ const rules: FormRules = {
     {
       trigger: 'change',
       validator: (_rule, value: number, callback) => {
-        // 实际计时模式不使用购买时长，交由服务端按实际用时结算
-        if (isElapsedMode.value) {
+        // 实际计时与全天模式不使用购买时长，交由服务端结算
+        if (!isPurchasedMode.value) {
           callback();
         } else if (!Number.isSafeInteger(value) || value <= 0) {
           callback(new Error('购买时长必须为大于 0 的整数分钟'));
@@ -195,6 +201,17 @@ async function open(item: TableBoardItem) {
   }
 }
 
+/** 按计时方式生成开台成功提示。 */
+function buildSuccessMessage(totalAmountCents: number): string {
+  if (isElapsedMode.value) {
+    return `${seatLabel.value} 已开始实际计时，结账时按实际用时结算`;
+  }
+  if (isFullDayMode.value) {
+    return `${seatLabel.value} 已开台（全天），结账时按预估消费金额 ${formatCents(totalAmountCents)} 收款`;
+  }
+  return `${seatLabel.value} 开台成功，预估应付 ${formatCents(totalAmountCents)}，结账时按实收金额扣款`;
+}
+
 async function submit() {
   try {
     await formRef.value?.validate();
@@ -210,8 +227,11 @@ async function submit() {
   ) {
     return;
   }
-  const elapsedMode = isElapsedMode.value;
-  if (!elapsedMode && (durationMinutes === undefined || durationMinutes <= 0)) {
+  const purchasedMode = isPurchasedMode.value;
+  if (
+    purchasedMode &&
+    (durationMinutes === undefined || durationMinutes <= 0)
+  ) {
     return;
   }
   submitting.value = true;
@@ -219,16 +239,12 @@ async function submit() {
     const result = await openTableSessionApi({
       categoryId,
       customerId,
-      durationMinutes: elapsedMode ? 0 : durationMinutes,
+      durationMinutes: purchasedMode ? durationMinutes : 0,
       estimatedAmountCents: yuanToCents(amountYuan),
       tableId: table.value.tableId,
       timingMode: timingMode.value,
     });
-    ElMessage.success(
-      elapsedMode
-        ? `${seatLabel.value} 已开始实际计时，结账时按实际用时结算`
-        : `${seatLabel.value} 开台成功，预估应付 ${formatCents(result.session.totalAmountCents)}，结账时按实收金额扣款`,
-    );
+    ElMessage.success(buildSuccessMessage(result.session.totalAmountCents));
     visible.value = false;
     emit('success');
   } catch {
@@ -311,10 +327,15 @@ onMounted(ensureCategoriesLoaded);
             按购买时长
           </ElRadioButton>
           <ElRadioButton :value="TIMING_MODE_ELAPSED">实际计时</ElRadioButton>
+          <ElRadioButton :value="TIMING_MODE_FULL_DAY">全天</ElRadioButton>
         </ElRadioGroup>
       </ElFormItem>
 
-      <ElFormItem v-if="!isElapsedMode" label="购买时长" prop="durationMinutes">
+      <ElFormItem
+        v-if="isPurchasedMode"
+        label="购买时长"
+        prop="durationMinutes"
+      >
         <div class="w-full">
           <div class="flex flex-wrap items-center gap-1.5">
             <button
@@ -345,11 +366,20 @@ onMounted(ensureCategoriesLoaded);
         </div>
       </ElFormItem>
 
-      <ElFormItem v-else label="计时模式">
+      <ElFormItem v-else-if="isElapsedMode" label="计时模式">
         <div
           class="w-full rounded-lg bg-[#2f9e8f]/8 px-3 py-2 text-xs text-[#6f685c] dark:text-white/60"
         >
           不设结束时间，从开台起按实际用时正计时；结账时按实际用时结算，无需续时。
+        </div>
+      </ElFormItem>
+
+      <ElFormItem v-else label="全天模式">
+        <div
+          class="w-full rounded-lg bg-[#2f9e8f]/8 px-3 py-2 text-xs text-[#6f685c] dark:text-white/60"
+        >
+          当日 00:00-24:00
+          内全包，不计时、不支持续时；结账时按下方预估消费金额收款。
         </div>
       </ElFormItem>
 
@@ -365,7 +395,11 @@ onMounted(ensureCategoriesLoaded);
             style="width: 100%"
           />
           <p class="mt-1.5 text-xs text-[#8d8579]">
-            开台不扣款，结账时按实收金额扣减余额。
+            {{
+              isFullDayMode
+                ? '全天模式按该预估消费金额收款，开台不扣款，结账时扣减余额。'
+                : '开台不扣款，结账时按实收金额扣减余额。'
+            }}
           </p>
         </div>
       </ElFormItem>

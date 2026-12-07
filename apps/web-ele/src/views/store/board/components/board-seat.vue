@@ -38,10 +38,11 @@ const ariaLabel = computed(() => {
   if (props.seat.state === 'free') {
     return `${base}，点击开台`;
   }
-  // 实际计时模式的文案已带「已用」前缀，其余为倒计时，补「剩余」
-  const timeLabel = props.seat.timeText.startsWith('已用')
-    ? props.seat.timeText
-    : `剩余 ${props.seat.timeText}`;
+  // 实际计时与全天模式的文案自带前缀，其余为倒计时，补「剩余」
+  const timeLabel =
+    props.seat.timeText.startsWith('已用') || props.seat.timeText === '全天'
+      ? props.seat.timeText
+      : `剩余 ${props.seat.timeText}`;
   return `${base}，${timeLabel}`;
 });
 </script>

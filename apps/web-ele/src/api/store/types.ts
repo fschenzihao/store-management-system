@@ -190,12 +190,18 @@ export interface CreateConsumptionParams {
   tableNumber?: null | number;
 }
 
-/** 计时方式：1=按购买时长倒计时、2=实际计时（不设计划结束时间）。 */
+/**
+ * 计时方式：
+ * 1=按购买时长倒计时、2=实际计时（不设计划结束时间）、
+ * 3=全天（当日 00:00-24:00 全包，不计时，仅按预估消费金额收款）。
+ */
 export const TIMING_MODE_PURCHASED = 1;
 export const TIMING_MODE_ELAPSED = 2;
+export const TIMING_MODE_FULL_DAY = 3;
 
 export type TableSessionTimingMode =
   | typeof TIMING_MODE_ELAPSED
+  | typeof TIMING_MODE_FULL_DAY
   | typeof TIMING_MODE_PURCHASED;
 
 /** 桌位看板：座位进行中的会话。 */
@@ -204,9 +210,9 @@ export interface TableBoardSession {
   categoryName: string;
   customerId: number;
   customerName: string;
-  /** 购买时长；实际计时模式为 0。 */
+  /** 购买时长；实际计时与全天模式为 0。 */
   plannedDurationMinutes: number;
-  /** 计划结束时间；实际计时模式为 null，由前端正计时展示。 */
+  /** 计划结束时间；实际计时与全天模式为 null，由前端正计时展示。 */
   plannedEndTime: null | string;
   sessionId: number;
   startTime: string;
@@ -252,12 +258,12 @@ export interface TableSessionResult {
 export interface OpenTableSessionParams {
   categoryId: number;
   customerId: number;
-  /** 购买时长（分钟）；实际计时模式传 0 或省略。 */
+  /** 购买时长（分钟）；实际计时与全天模式传 0 或省略。 */
   durationMinutes?: number;
-  /** 预估应付金额（分），购买时长模式下作为结账应付上限。 */
+  /** 预估应付金额（分），购买时长与全天模式下作为结账应付上限。 */
   estimatedAmountCents: number;
   tableId: number;
-  /** 计时方式：1=按购买时长倒计时（默认）、2=实际计时。 */
+  /** 计时方式：1=按购买时长倒计时（默认）、2=实际计时、3=全天。 */
   timingMode?: TableSessionTimingMode;
 }
 

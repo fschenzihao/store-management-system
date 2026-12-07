@@ -8,7 +8,12 @@ import { computed, onMounted, ref } from 'vue';
 import { useEventListener, useIntervalFn } from '@vueuse/core';
 import { ElButton } from 'element-plus';
 
-import { getTableBoardApi, TIMING_MODE_ELAPSED } from '#/api/store';
+import {
+  getTableBoardApi,
+  TIMING_MODE_ELAPSED,
+  TIMING_MODE_FULL_DAY,
+  TIMING_MODE_PURCHASED,
+} from '#/api/store';
 
 import { formatCents } from '../shared';
 import BoardScene from './components/board-scene.vue';
@@ -90,6 +95,17 @@ const seats = computed<SeatBoardView[]>(() =>
         timeText: '点击开台',
       };
     }
+    // 全天模式：不计时，当日 00:00-24:00 全包
+    if (item.session.timingMode === TIMING_MODE_FULL_DAY) {
+      return {
+        item,
+        layout,
+        progress: 0,
+        remainingMs: 0,
+        state: 'active' as const,
+        timeText: '全天',
+      };
+    }
     // 实际计时模式：无计划结束时间，从开台起正计时
     if (item.session.timingMode === TIMING_MODE_ELAPSED) {
       return {
@@ -142,7 +158,7 @@ const syncedText = computed(() =>
 
 const detailRemainingMs = computed(() => {
   const session = detailSeat.value?.session;
-  if (!session || session.timingMode === TIMING_MODE_ELAPSED) {
+  if (!session || session.timingMode !== TIMING_MODE_PURCHASED) {
     return 0;
   }
   return clock.remainingMs(session.plannedEndTime ?? '');
@@ -154,12 +170,12 @@ const detailElapsedMs = computed(() => {
     : 0;
 });
 const detailState = computed(() =>
-  detailSeat.value?.session?.timingMode === TIMING_MODE_ELAPSED
-    ? 'active'
-    : resolveState(
+  detailSeat.value?.session?.timingMode === TIMING_MODE_PURCHASED
+    ? resolveState(
         detailRemainingMs.value,
         detailSeat.value?.session?.plannedDurationMinutes ?? 0,
-      ),
+      )
+    : 'active',
 );
 
 function handleSelect(seat: SeatBoardView) {

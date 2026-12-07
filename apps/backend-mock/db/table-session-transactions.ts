@@ -22,6 +22,7 @@ import {
   insertTableSession,
   TABLE_SESSION_ACTIVE,
   TIMING_MODE_ELAPSED,
+  TIMING_MODE_FULL_DAY,
   TIMING_MODE_PURCHASED,
   updateTableSessionDurationRow,
 } from './dal/table-session.ts';
@@ -31,12 +32,12 @@ import { performSettlementConsumption } from './transactions.ts';
 export interface OpenTableSessionInput {
   categoryId: number;
   customerId: number;
-  /** 购买时长（分钟）；实际计时模式可省略或传 0。 */
+  /** 购买时长（分钟）；实际计时与全天模式可省略或传 0。 */
   durationMinutes?: number;
-  /** 预估应付金额，开台时不扣款，结账时作为购买时长模式的应付上限。 */
+  /** 预估应付金额，开台时不扣款，结账时作为购买时长与全天模式的应付上限。 */
   estimatedAmountCents: number;
   tableId: number;
-  /** 计时方式：1=按购买时长倒计时（默认）、2=实际计时。 */
+  /** 计时方式：1=按购买时长倒计时（默认）、2=实际计时、3=全天。 */
   timingMode?: number;
 }
 
@@ -99,7 +100,7 @@ function mapReferenceError(
 
 /**
  * 开台：仅写入会话并开始计时，不写消费流水、不扣减余额。
- * 支持按购买时长倒计时与实际计时两种模式；同一座位已有进行中会话时返回 `TABLE_OCCUPIED`。
+ * 支持按购买时长倒计时、实际计时与全天三种模式；同一座位已有进行中会话时返回 `TABLE_OCCUPIED`。
  */
 export function openTableSession(
   database: BetterSqlite3.Database,
@@ -113,20 +114,25 @@ export function openTableSession(
   const timingMode = input.timingMode ?? TIMING_MODE_PURCHASED;
   if (
     timingMode !== TIMING_MODE_PURCHASED &&
-    timingMode !== TIMING_MODE_ELAPSED
+    timingMode !== TIMING_MODE_ELAPSED &&
+    timingMode !== TIMING_MODE_FULL_DAY
   ) {
     throw new BusinessError(
       'INVALID_INPUT',
-      '计时方式只能是 1（按购买时长）或 2（实际计时）',
+      '计时方式只能是 1（按购买时长）、2（实际计时）或 3（全天）',
     );
   }
   const purchased = timingMode === TIMING_MODE_PURCHASED;
+  const fullDay = timingMode === TIMING_MODE_FULL_DAY;
   const durationMinutes = input.durationMinutes ?? 0;
   assertNonNegativeInteger(durationMinutes, '购买时长（分钟）');
   if (purchased) {
     assertPositiveInteger(durationMinutes, '购买时长（分钟）');
   } else if (durationMinutes !== 0) {
-    throw new BusinessError('INVALID_INPUT', '实际计时模式不需要填写购买时长');
+    throw new BusinessError(
+      'INVALID_INPUT',
+      fullDay ? '全天模式不需要填写购买时长' : '实际计时模式不需要填写购买时长',
+    );
   }
 
   try {
@@ -167,7 +173,7 @@ export function openTableSession(
         return insertTableSession(database, {
           categoryId: input.categoryId,
           customerId: input.customerId,
-          // 实际计时模式不设结束时间，库内两列仅作约束占位，映射层不向业务暴露
+          // 实际计时与全天模式不设结束时间，库内两列仅作约束占位，映射层不向业务暴露
           plannedDurationMinutes: purchased ? durationMinutes : 1,
           plannedEndTime: purchased
             ? addMinutesToUtcTimestamp(startTime, durationMinutes)
@@ -190,7 +196,7 @@ export function openTableSession(
 
 /**
  * 续时：从「计划结束时间与当前时间中较晚者」继续累加时长与预估金额，不写流水、不扣款。
- * 实际计时模式按实际用时结算，不支持续时。
+ * 实际计时模式按实际用时结算、全天模式当日全包，均不支持续时。
  */
 export function extendTableSession(
   database: BetterSqlite3.Database,
@@ -220,6 +226,12 @@ export function extendTableSession(
         throw new BusinessError(
           'INVALID_INPUT',
           '实际计时模式按实际用时结算，无需续时',
+        );
+      }
+      if (session.timingMode === TIMING_MODE_FULL_DAY) {
+        throw new BusinessError(
+          'INVALID_INPUT',
+          '全天模式当日 00:00-24:00 全包，无需续时',
         );
       }
       const now = getUtcTimestamp();
@@ -257,6 +269,7 @@ export function extendTableSession(
  * - 购买时长模式：实收金额不得超过开台与续时累计的应付金额，消费时长取累计购买时长。
  * - 实际计时模式：消费时长按开台至结账的实际用时（不足 1 分钟按 1 分钟）计算，
  *   实收金额由门店按实际用时确定，不受开台预估金额限制。
+ * - 全天模式：不计时，消费时长记 0 并在流水上标记全天，实收金额不得超过开台预估金额。
  *
  * 任一步骤失败整体回滚，余额不足时会话保持使用中。
  */
@@ -285,6 +298,7 @@ export function settleTableSession(
           );
         }
         const elapsed = session.timingMode === TIMING_MODE_ELAPSED;
+        const fullDay = session.timingMode === TIMING_MODE_FULL_DAY;
         if (!elapsed && input.amountCents > session.totalAmountCents) {
           throw new BusinessError(
             'INVALID_INPUT',
@@ -292,17 +306,20 @@ export function settleTableSession(
           );
         }
         const now = getUtcTimestamp();
-        // 实际计时模式向上取整到分钟，至少计 1 分钟
-        const durationMinutes = elapsed
-          ? Math.max(
-              1,
-              Math.ceil(
-                (parseUtcTimestamp(now) -
-                  parseUtcTimestamp(session.startTime)) /
-                  60_000,
-              ),
-            )
-          : session.totalDurationMinutes;
+        let durationMinutes = session.totalDurationMinutes;
+        if (elapsed) {
+          // 实际计时模式向上取整到分钟，至少计 1 分钟
+          durationMinutes = Math.max(
+            1,
+            Math.ceil(
+              (parseUtcTimestamp(now) - parseUtcTimestamp(session.startTime)) /
+                60_000,
+            ),
+          );
+        } else if (fullDay) {
+          // 全天模式不计时
+          durationMinutes = 0;
+        }
         if (elapsed) {
           updateTableSessionDurationRow(
             database,
@@ -319,6 +336,7 @@ export function settleTableSession(
             consumptionAmountCents: input.amountCents,
             customerId: session.customerId,
             durationMinutes,
+            isFullDay: fullDay ? 1 : null,
             sessionId,
             tableNumber: table?.seatNo ?? null,
           },

@@ -482,6 +482,127 @@ describe('开台会话事务', () => {
     });
   });
 
+  it('全天模式开台不计时、不设计划结束时间，也不写流水不扣款', () => {
+    const session = openTableSession(database, {
+      categoryId,
+      customerId,
+      estimatedAmountCents: 8800,
+      tableId: 2,
+      timingMode: 3,
+    });
+
+    expect(session.timingMode).toBe(3);
+    expect(session.plannedEndTime).toBeNull();
+    expect(session.plannedDurationMinutes).toBe(0);
+    expect(session.totalDurationMinutes).toBe(0);
+    expect(session.totalAmountCents).toBe(8800);
+    expect(getCustomerAccount(database, customerId)?.balanceCents).toBe(50_000);
+    expect(listConsumptionRecordsByCustomer(database, customerId)).toHaveLength(
+      0,
+    );
+  });
+
+  it('全天模式填写购买时长返回 INVALID_INPUT', () => {
+    const error = captureError(() =>
+      openTableSession(database, {
+        categoryId,
+        customerId,
+        durationMinutes: 60,
+        estimatedAmountCents: 8800,
+        tableId: 3,
+        timingMode: 3,
+      }),
+    );
+
+    expect(error).toBeInstanceOf(BusinessError);
+    expect(error).toMatchObject({ code: 'INVALID_INPUT' });
+    expect(getActiveTableSession(database, 3)).toBeNull();
+  });
+
+  it('全天模式结账按预估金额收款，流水标记全天且时长为 0', () => {
+    const opened = openTableSession(database, {
+      categoryId,
+      customerId,
+      estimatedAmountCents: 8800,
+      tableId: 4,
+      timingMode: 3,
+    });
+
+    const result = settleTableSession(database, opened.sessionId, {
+      amountCents: 8800,
+    });
+
+    expect(result.consumptionRecord).toMatchObject({
+      consumptionAmountCents: 8800,
+      durationMinutes: 0,
+      isFullDay: 1,
+      sessionId: opened.sessionId,
+      tableNumber: 4,
+    });
+    expect(result.session.status).toBe(2);
+    expect(result.session.totalDurationMinutes).toBe(0);
+    expect(result.account.balanceCents).toBe(41_200);
+  });
+
+  it('全天模式结账金额不得超过开台预估金额', () => {
+    const opened = openTableSession(database, {
+      categoryId,
+      customerId,
+      estimatedAmountCents: 2000,
+      tableId: 6,
+      timingMode: 3,
+    });
+
+    const error = captureError(() =>
+      settleTableSession(database, opened.sessionId, { amountCents: 2500 }),
+    );
+
+    expect(error).toBeInstanceOf(BusinessError);
+    expect(error).toMatchObject({ code: 'INVALID_INPUT' });
+    expect(getActiveTableSession(database, 6)?.sessionId).toBe(
+      opened.sessionId,
+    );
+    expect(getCustomerAccount(database, customerId)?.balanceCents).toBe(50_000);
+  });
+
+  it('全天模式不支持续时', () => {
+    const opened = openTableSession(database, {
+      categoryId,
+      customerId,
+      estimatedAmountCents: 8800,
+      tableId: 8,
+      timingMode: 3,
+    });
+
+    const error = captureError(() =>
+      extendTableSession(database, opened.sessionId, {
+        durationMinutes: 30,
+        estimatedAmountCents: 500,
+      }),
+    );
+
+    expect(error).toBeInstanceOf(BusinessError);
+    expect(error).toMatchObject({ code: 'INVALID_INPUT' });
+  });
+
+  it('全天模式在看板返回计时标记且不暴露占位值', () => {
+    openTableSession(database, {
+      categoryId,
+      customerId,
+      estimatedAmountCents: 8800,
+      tableId: 9,
+      timingMode: 3,
+    });
+
+    const board = listTableBoard(database);
+    const seat = board.find((item) => item.seatNo === 9);
+    expect(seat?.session).toMatchObject({
+      plannedDurationMinutes: 0,
+      plannedEndTime: null,
+      timingMode: 3,
+    });
+  });
+
   it('非法计时方式返回 INVALID_INPUT', () => {
     const error = captureError(() =>
       openTableSession(database, {
@@ -490,7 +611,7 @@ describe('开台会话事务', () => {
         durationMinutes: 60,
         estimatedAmountCents: 1000,
         tableId: 11,
-        timingMode: 3,
+        timingMode: 4,
       }),
     );
 

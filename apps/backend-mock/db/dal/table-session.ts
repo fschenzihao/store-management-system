@@ -8,12 +8,18 @@ export type TableSessionStatus =
   | typeof TABLE_SESSION_ACTIVE
   | typeof TABLE_SESSION_CLOSED;
 
-/** 计时方式：1=按购买时长倒计时、2=实际计时（不设计划结束时间）。 */
+/**
+ * 计时方式：
+ * 1=按购买时长倒计时、2=实际计时（不设计划结束时间）、
+ * 3=全天（当日 00:00-24:00 全包，不计时，仅按预估消费金额收款）。
+ */
 export const TIMING_MODE_PURCHASED = 1;
 export const TIMING_MODE_ELAPSED = 2;
+export const TIMING_MODE_FULL_DAY = 3;
 
 export type TableSessionTimingMode =
   | typeof TIMING_MODE_ELAPSED
+  | typeof TIMING_MODE_FULL_DAY
   | typeof TIMING_MODE_PURCHASED;
 
 export interface TableSession {
@@ -21,9 +27,9 @@ export interface TableSession {
   closeTime: null | string;
   createTime: string;
   customerId: number;
-  /** 购买时长；实际计时模式为 0（库内为约束占位值）。 */
+  /** 购买时长；实际计时与全天模式为 0（库内为约束占位值）。 */
   plannedDurationMinutes: number;
-  /** 计划结束时间；实际计时模式为 null（库内为约束占位值）。 */
+  /** 计划结束时间；实际计时与全天模式为 null（库内为约束占位值）。 */
   plannedEndTime: null | string;
   sessionId: number;
   startTime: string;
@@ -41,9 +47,9 @@ export interface TableBoardSession {
   categoryName: string;
   customerId: number;
   customerName: string;
-  /** 购买时长；实际计时模式为 0。 */
+  /** 购买时长；实际计时与全天模式为 0。 */
   plannedDurationMinutes: number;
-  /** 计划结束时间；实际计时模式为 null。 */
+  /** 计划结束时间；实际计时与全天模式为 null。 */
   plannedEndTime: null | string;
   sessionId: number;
   startTime: string;
@@ -99,15 +105,15 @@ interface TableBoardRow {
 }
 
 function mapTableSession(row: TableSessionRow): TableSession {
-  const elapsed = row.timing_mode === TIMING_MODE_ELAPSED;
+  const purchased = row.timing_mode === TIMING_MODE_PURCHASED;
   return {
     categoryId: row.category_id,
     closeTime: row.close_time,
     createTime: row.create_time,
     customerId: row.customer_id,
-    // 实际计时模式不设计划结束时间，库内占位值不向业务层暴露
-    plannedDurationMinutes: elapsed ? 0 : row.planned_duration_minutes,
-    plannedEndTime: elapsed ? null : row.planned_end_time,
+    // 实际计时与全天模式不设计划结束时间，库内占位值不向业务层暴露
+    plannedDurationMinutes: purchased ? row.planned_duration_minutes : 0,
+    plannedEndTime: purchased ? row.planned_end_time : null,
     sessionId: row.session_id,
     startTime: row.start_time,
     status: row.status,
@@ -278,7 +284,7 @@ export function listTableBoard(
   return rows.map((row) => {
     const timingMode = (row.timing_mode ??
       TIMING_MODE_PURCHASED) as TableSessionTimingMode;
-    const elapsed = timingMode === TIMING_MODE_ELAPSED;
+    const purchased = timingMode === TIMING_MODE_PURCHASED;
     return {
       seatNo: row.seat_no,
       session:
@@ -289,10 +295,10 @@ export function listTableBoard(
               categoryName: row.category_name ?? '',
               customerId: row.customer_id ?? 0,
               customerName: row.customer_name ?? '',
-              plannedDurationMinutes: elapsed
-                ? 0
-                : (row.planned_duration_minutes ?? 0),
-              plannedEndTime: elapsed ? null : (row.planned_end_time ?? ''),
+              plannedDurationMinutes: purchased
+                ? (row.planned_duration_minutes ?? 0)
+                : 0,
+              plannedEndTime: purchased ? (row.planned_end_time ?? '') : null,
               sessionId: row.session_id,
               startTime: row.start_time ?? '',
               timingMode,
